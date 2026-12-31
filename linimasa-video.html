@@ -25,9 +25,11 @@ canvas{width:100%;max-width:360px;aspect-ratio:9/16;background:#05070a;border-ra
 <label>Tahun <select id="year" disabled></select></label>
 <label><input type="checkbox" id="privacy" checked> Sembunyikan radius 1 km dari rumah/kantor</label>
 <label>Pratinjau <input type="range" id="seek" min="0" max="1799" value="1799" disabled></label>
+<button id="play" disabled>▶ Putar pratinjau</button>
 <button id="render" disabled>Buat video</button>
 <button id="cancel" hidden>Batalkan</button>
 <a class="dl" id="download" hidden>Unduh MP4</a>
+<video id="result" controls playsinline hidden style="width:100%;border-radius:10px"></video>
 <p id="status">Pilih file Linimasa (.json) dari HP.</p>
 </main>
 <canvas id="cv" width="720" height="1280"></canvas>
@@ -92,6 +94,7 @@ function parse(data){
 }
 
 function build(){
+  stop();
   const year=$('year').value;
   const list=raw.filter(p=>year==='all'||p.day.startsWith(year));
   const hide=p=>$('privacy').checked&&places.some(q=>km(q,p)<HIDE_KM);
@@ -106,33 +109,42 @@ function build(){
     if(a){while(lng-a.lng>180)lng-=360;while(lng-a.lng<-180)lng+=360;}
     P.push({...p,lng,...world(p.lat,lng),d,color,hidden:hide(p)});
   }
-  if(P.length<2){S=null;$('render').disabled=$('seek').disabled=true;say('Tidak ada rute pada pilihan ini.');return;}
+  if(P.length<2){S=null;$('render').disabled=$('play').disabled=$('seek').disabled=true;say('Tidak ada rute pada pilihan ini.');return;}
   let w=0,total=0;
   for(const p of P){w+=p.d?Math.sqrt(p.d)+.15:0;total+=p.d;p.w=w;p.cum=total;}
 
-  // kamera semua frame dihitung di awal, lalu dihaluskan
-  const cam=[],head=[];
-  let i=0,x0=P[0].x,x1=x0,y0=P[0].y,y1=y0;
-  const grow=p=>{x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y);};
+  // posisi titik bergerak di setiap frame
+  const head=[];
+  let i=0;
   for(let f=0;f<N;f++){
     const target=Math.min(1,f/ROUTE)*w;
-    while(i<P.length-1&&P[i+1].w<=target)grow(P[++i]);
+    while(i<P.length-1&&P[i+1].w<=target)i++;
     const a=P[i],b=P[i+1];
     const t=b?(target-a.w)/(b.w-a.w):0;
-    const h=b?{x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,km:a.cum+b.d*t,i,edge:b}:{x:a.x,y:a.y,km:total,i,edge:a};
-    head.push(h);
-    const bx0=Math.min(x0,h.x),bx1=Math.max(x1,h.x),by0=Math.min(y0,h.y),by1=Math.max(y1,h.y);
-    const z=Math.log2(Math.min(W*.76/Math.max(bx1-bx0,1e-6),H*.6/Math.max(by1-by0,1e-6)));
-    cam.push({x:(bx0+bx1)/2,y:(by0+by1)/2,z:Math.max(1.5,Math.min(13,z))});
+    head.push(b?{x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,km:a.cum+b.d*t,i,edge:b}:{x:a.x,y:a.y,km:total,i,edge:a});
   }
-  const R=30,smooth=cam.map((_,f)=>{
-    const s={x:0,y:0,z:0};
-    for(let k=-R;k<=R;k++){const c=cam[Math.max(0,Math.min(N-1,f+k))];s.x+=c.x;s.y+=c.y;s.z+=c.z;}
-    s.x/=2*R+1;s.y/=2*R+1;s.z/=2*R+1;return s;
+  const fit=(list,fw,fh,max)=>{
+    let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
+    for(const p of list){x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y);}
+    const z=Math.log2(Math.min(W*fw/Math.max(x1-x0,1e-6),H*fh/Math.max(y1-y0,1e-6)));
+    return{x:(x0+x1)/2,y:(y0+y1)/2,z:Math.max(1.5,Math.min(max,z))};
+  };
+  // kamera mengikuti titik: makin cepat titiknya, makin jauh zoom-nya
+  const R=30,cut=(arr,f,r)=>arr.slice(Math.max(0,f-r),f+r+1);
+  const need=head.map((_,f)=>fit(cut(head,f,R),.5,.35,11.5).z);
+  const low=need.map((_,f)=>Math.min(...cut(need,f,R)));
+  const avg=list=>list.reduce((t,v)=>t+v,0)/list.length;
+  const overview=fit(P,.76,.6,13);
+  const cam=head.map((_,f)=>{
+    const near=cut(head,f,15);
+    const c={x:avg(near.map(p=>p.x)),y:avg(near.map(p=>p.y)),z:avg(cut(low,f,R))};
+    let t=Math.max(0,Math.min(1,(f-ROUTE)/90));
+    t=t*t*(3-2*t);   // di akhir, mundur pelan sampai seluruh rute terlihat
+    return{x:c.x+(overview.x-c.x)*t,y:c.y+(overview.y-c.y)*t,z:c.z+(overview.z-c.z)*t};
   });
   S={P,cam:smooth,head,total,days:new Set(list.map(p=>p.day)).size,first:P[0].day,last:P[P.length-1].day,year};
-  $('render').disabled=$('seek').disabled=false;
-  $('download').hidden=true;
+  $('render').disabled=$('play').disabled=$('seek').disabled=false;
+  $('download').hidden=$('result').hidden=true;
   const note=$('privacy').checked&&!places.length?' Lokasi rumah/kantor tidak ditandai di data ini, jadi tidak ada yang disembunyikan.':'';
   say(`Siap. ${nf(total)} km, ${S.days} hari.${note}`);
   preview();
@@ -227,6 +239,41 @@ function draw(f){
   text('Citra: Esri, Maxar, Earthstar Geographics',H-22,18,'rgba(255,255,255,.7)',400);
 }
 
+async function prepare(f){
+  const keys=[];
+  for(let j=f;j<Math.min(N,f+60);j++)for(const t of tileList(S.cam[j]))keys.push(t.key);
+  const failed=await loadTiles(keys);
+  const keep=new Set(keys);
+  for(const [key,img] of tiles){
+    if(tiles.size<=300)break;
+    if(!keep.has(key)){img.close();tiles.delete(key);}
+  }
+  return failed;
+}
+
+let playing=0;
+function stop(){playing=0;$('play').textContent='▶ Putar pratinjau';}
+async function play(){
+  if(playing)return stop();
+  if(!S||busy)return;
+  const id=playing=++seq;
+  cancelled=false;
+  $('play').textContent='❚❚ Jeda';
+  cv.scrollIntoView({behavior:'smooth',block:'center'});
+  let f=+$('seek').value;
+  if(f>=N-1)f=0;
+  while(f<N&&playing===id){
+    await prepare(f);
+    const end=Math.min(N,f+60),from=f,t0=performance.now();
+    while(f<end&&playing===id){
+      draw(f);$('seek').value=f;
+      const now=await new Promise(requestAnimationFrame);
+      f=Math.max(f,from+Math.floor((now-t0)*FPS/1000));
+    }
+  }
+  if(playing===id){$('seek').value=N-1;draw(N-1);stop();}
+}
+
 let seq=0;
 async function preview(){
   if(!S||busy)return;
@@ -241,14 +288,14 @@ async function preview(){
 const pause=()=>new Promise(r=>{const m=new MessageChannel();m.port1.onmessage=()=>r();m.port2.postMessage(0);});
 function lock(on){
   busy=on;
-  for(const id of ['file','year','privacy','seek','render'])$(id).disabled=on;
+  for(const id of ['file','year','privacy','seek','play','render'])$(id).disabled=on;
   $('cancel').hidden=!on;
 }
 
 async function render(){
   if(!window.VideoEncoder)return say('Browser ini belum bisa membuat MP4. Buka file di Chrome atau Edge terbaru.');
   if(!window.Mp4Muxer)return say('Pustaka MP4 gagal dimuat. Cek internet lalu muat ulang halaman.');
-  lock(true);cancelled=false;seq++;$('download').hidden=true;
+  stop();lock(true);cancelled=false;seq++;$('download').hidden=$('result').hidden=true;
   let encoder;
   try{
     let config;
@@ -257,11 +304,6 @@ async function render(){
       if((await VideoEncoder.isConfigSupported(c)).supported){config=c;break;}
     }
     if(!config)throw new Error('Encoder H.264 tidak tersedia. Pakai Chrome atau Edge di Windows.');
-    const keys=[];
-    for(const c of S.cam)for(const t of tileList(c))keys.push(t.key);
-    const failed=await loadTiles(keys,(d,t)=>say(`Mengunduh peta ${d}/${t}`));
-    if(cancelled)return say('Dibatalkan.');
-    if(failed)throw new Error(`${failed} potongan peta gagal diunduh. Cek internet lalu klik Buat video lagi.`);
     const muxer=new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),video:{codec:'avc',width:W,height:H,frameRate:FPS},fastStart:'in-memory'});
     let error=null;
     encoder=new VideoEncoder({output:(chunk,meta)=>muxer.addVideoChunk(chunk,meta),error:e=>error=e});
@@ -269,6 +311,11 @@ async function render(){
     for(let f=0;f<N;f++){
       if(cancelled)return say('Dibatalkan.');
       if(error)throw error;
+      if(f%60===0){
+        const failed=await prepare(f);
+        if(cancelled)return say('Dibatalkan.');
+        if(failed)throw new Error(`${failed} potongan peta gagal diunduh. Cek internet lalu coba lagi.`);
+      }
       draw(f);
       const frame=new VideoFrame(cv,{timestamp:Math.round(f*1e6/FPS),duration:Math.round(1e6/FPS)});
       encoder.encode(frame,{keyFrame:f%60===0});frame.close();
@@ -283,6 +330,7 @@ async function render(){
     a.href=URL.createObjectURL(new Blob([muxer.target.buffer],{type:'video/mp4'}));
     a.download=`linimasa-${S.year==='all'?'semua':S.year}.mp4`;
     a.hidden=false;
+    $('result').src=a.href;$('result').hidden=false;
     say('Selesai. Klik Unduh MP4.');
   }catch(e){say('Gagal: '+e.message);}
   finally{if(encoder&&encoder.state!=='closed')encoder.close();lock(false);}
@@ -302,7 +350,8 @@ $('file').onchange=async e=>{
   }catch(err){S=null;$('render').disabled=true;say('Gagal membaca file: '+err.message);}
 };
 $('year').onchange=$('privacy').onchange=()=>{if(raw.length)build();};
-$('seek').oninput=preview;
+$('seek').oninput=()=>{stop();preview();};
+$('play').onclick=play;
 $('render').onclick=render;
 $('cancel').onclick=()=>cancelled=true;
 </script>
