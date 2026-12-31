@@ -196,6 +196,7 @@ function build(){
   const note=$('privacy').checked&&!places.length?' Lokasi rumah/kantor tidak ditandai di data ini, jadi tidak ada yang disembunyikan.':'';
   say(`Siap. ${nf(shown)} km, ${S.days} hari.${note}`);
   preview();
+  S.namesJob=fetchNames(S);
 }
 
 function tileList(c,label){
@@ -210,20 +211,33 @@ function tileList(c,label){
 }
 const allTiles=c=>$('labels').checked?[...tileList(c),...tileList(c,true)]:tileList(c);
 
-// nama daerah di bawah titik bergerak, dicari per kotak sekitar 3 km
-const names=new Map(),cell=p=>`${p.lng.toFixed(2)},${p.lat.toFixed(2)}`;
-async function lookup(heads){
+// nama kota/kabupaten dari OpenStreetMap: dicek tiap 0,5 detik video, maks. 1 permintaan per detik
+const cell=p=>`${p.lng.toFixed(2)},${p.lat.toFixed(2)}`;
+let names={};
+try{names=JSON.parse(localStorage.getItem('namaDaerah'))||{};}catch(e){}
+async function fetchNames(state){
   if(!$('labels').checked)return;
-  const todo=[...new Set(heads.filter(h=>!h.edge.hidden).map(h=>cell(h.edge)))].filter(k=>!names.has(k));
-  for(let n=0;n<todo.length&&!cancelled;n+=4){
-    await Promise.all(todo.slice(n,n+4).map(async k=>{
-      try{
-        const r=await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?f=json&langCode=id&location=${k}`,{signal:AbortSignal.timeout(8000)});
-        const a=(await r.json()).address||{};
-        names.set(k,a.City||a.Subregion||a.Region||'');
-      }catch(e){}   // gagal: nama dikosongkan, video tetap jadi
-    }));
+  const points=state.head.filter((h,f)=>f%15===0&&f<ROUTE&&!h.edge.hidden).map(h=>h.edge);
+  const todo=[...new Map(points.map(p=>[cell(p),p])).values()].filter(p=>!names[cell(p)]);
+  let found=0;
+  for(let n=0;n<todo.length;n++){
+    if(S!==state||!$('labels').checked)return;
+    const p=todo[n];
+    if(!busy&&!playing)say(`Mencari nama daerah ${n+1} dari ${todo.length}`);
+    else if(busy)say(`Mencari nama daerah ${n+1} dari ${todo.length} sebelum membuat video`);
+    try{
+      const r=await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=id&lat=${p.lat.toFixed(4)}&lon=${p.lng.toFixed(4)}`,{signal:AbortSignal.timeout(8000)});
+      if(!r.ok)throw new Error(r.status);
+      const a=(await r.json()).address||{};
+      const name=a.city||a.town||a.county||a.municipality||a.state;
+      if(name){names[cell(p)]=name;found++;}
+    }catch(e){
+      if(!found&&n>=2){say(`Nama daerah tidak bisa diambil (${e.message}). Video tetap bisa dibuat.`);return;}
+    }
+    await new Promise(r=>setTimeout(r,1100));
   }
+  try{localStorage.setItem('namaDaerah',JSON.stringify(names));}catch(e){}
+  if(todo.length&&!busy&&!playing){say('Nama daerah siap.');preview();}
 }
 
 async function loadTiles(keys,progress){
@@ -320,7 +334,7 @@ function draw(f){
     });
     ctx.globalAlpha=1;
   }else{
-    const place=$('labels').checked&&!h.edge.hidden&&names.get(cell(h.edge));
+    const place=$('labels').checked&&!h.edge.hidden&&names[cell(S.head[f-f%15].edge)];
     text(place?`${place} · ${monthYear(h.edge.day)}`:monthYear(h.edge.day),160,30,'#e6edf3');
     if(f<90){
       ctx.globalAlpha=Math.min(1,(90-f)/20);
@@ -337,7 +351,6 @@ function draw(f){
 async function prepare(f){
   const keys=[];
   for(let j=f;j<Math.min(N,f+60);j++)for(const t of allTiles(S.cam[j]))keys.push(t.key);
-  await lookup(S.head.slice(f,f+60).filter((h,j)=>j%5===0));
   const failed=await loadTiles(keys);
   const keep=new Set(keys);
   for(const [key,img] of tiles){
@@ -376,7 +389,7 @@ async function preview(){
   const n=++seq,f=+$('seek').value;
   draw(f);
   cancelled=false;
-  await Promise.all([loadTiles(allTiles(S.cam[f]).map(t=>t.key)),lookup([S.head[f]])]);
+  await loadTiles(allTiles(S.cam[f]).map(t=>t.key));
   if(n===seq&&!busy)draw(f);
 }
 
@@ -400,6 +413,8 @@ async function render(){
       if((await VideoEncoder.isConfigSupported(c)).supported){config=c;break;}
     }
     if(!config)throw new Error('Encoder H.264 tidak tersedia. Pakai Chrome atau Edge di Windows.');
+    await S.namesJob;
+    if(cancelled)return say('Dibatalkan.');
     const muxer=new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),video:{codec:'avc',width:W,height:H,frameRate:FPS},fastStart:'in-memory'});
     let error=null;
     encoder=new VideoEncoder({output:(chunk,meta)=>muxer.addVideoChunk(chunk,meta),error:e=>error=e});
@@ -446,7 +461,7 @@ $('file').onchange=async e=>{
   }catch(err){S=null;$('render').disabled=true;say('Gagal membaca file: '+err.message);}
 };
 $('title').oninput=preview;
-$('labels').onchange=preview;
+$('labels').onchange=()=>{preview();if(S)S.namesJob=fetchNames(S);};
 $('year').onchange=$('privacy').onchange=$('dur').onchange=$('style').onchange=()=>{if(raw.length)build();};
 $('seek').oninput=()=>{stop();preview();};
 $('play').onclick=play;
