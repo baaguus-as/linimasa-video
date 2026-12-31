@@ -4,46 +4,81 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Linimasa jadi video 1 menit</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;800&display=swap" rel="stylesheet">
 <style>
+:root{color-scheme:dark;--bg:#0b1630;--card:#152447;--line:#2b3d69;--ink:#fff6ea;--muted:#a8b6d6;--sun:#ff7a45;--sea:#4fe0d0}
 *{box-sizing:border-box}
-body{margin:0;padding:20px;background:#0d1b24;color:#eef6f8;font:15px "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:14px}
-main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:12px}
-h1{margin:0;font-size:22px}
-label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-select,input[type=range]{flex:1}
-select{padding:6px}
-button,a.dl{border:0;border-radius:6px;padding:11px 16px;font:700 15px "Segoe UI",sans-serif;background:#ffc53d;color:#14222b;cursor:pointer;text-decoration:none;text-align:center}
+[hidden]{display:none!important}
+body{margin:0;padding:max(20px,env(safe-area-inset-top)) 16px 40px;background:var(--bg) linear-gradient(180deg,#24376b,var(--bg) 420px) no-repeat;color:var(--ink);font:500 15px "Bricolage Grotesque",system-ui,sans-serif}
+main{max-width:420px;margin:auto;display:flex;flex-direction:column;gap:14px}
+h1{margin:0;font-size:38px;line-height:1.05;font-weight:800}
+header p{margin:6px 0 0;color:var(--muted)}
+header svg{width:100%;height:56px}
+.drop{display:block;padding:20px;border:2px dashed var(--sea);border-radius:20px;text-align:center;background:rgba(79,224,208,.08)}
+.drop b{display:block;font-size:18px;margin-bottom:10px}
+.drop input{max-width:100%;color:var(--muted)}
+#app{display:none;flex-direction:column;gap:14px}
+.ready #app{display:flex}
+canvas{display:block;width:100%;max-width:340px;margin:auto;aspect-ratio:9/16;border-radius:28px;border:6px solid #050a17;box-shadow:0 24px 50px rgba(0,0,0,.5);background:#050a17}
+.card{background:var(--card);border-radius:20px;padding:4px 16px}
+.card label{display:flex;align-items:center;gap:12px;min-height:52px;border-bottom:1px solid var(--line)}
+.card label:last-child{border:0}
+.card select,.card input:not([type]),#title{margin-left:auto;background:#0d1a38;color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;font-size:16px;min-width:0}
+input[type=checkbox]{width:22px;height:22px;accent-color:var(--sea);flex:none}
+input[type=range]{flex:1;accent-color:var(--sun)}
+.seek{display:flex;gap:10px;align-items:center}
+button,a.dl{display:block;width:100%;border:0;border-radius:999px;padding:15px;font:800 16px "Bricolage Grotesque",system-ui,sans-serif;text-align:center;text-decoration:none;cursor:pointer;background:var(--sun);color:#2a0d02}
+#play{width:auto;padding:10px 18px;background:var(--card);color:var(--ink);font-size:14px}
+a.dl{background:var(--sea);color:#04241f}
+#cancel{background:none;color:var(--muted);border:1px solid var(--line)}
 button:disabled{opacity:.4;cursor:default}
-#status{min-height:40px;color:#a9c0ca;margin:0}
-canvas{width:100%;max-width:360px;aspect-ratio:9/16;background:#05070a;border-radius:10px}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--sea);outline-offset:2px}
+#status{margin:0;text-align:center;color:var(--muted)}
+progress{width:100%;height:10px;accent-color:var(--sea)}
+video{width:100%;border-radius:20px}
 </style>
 </head>
 <body>
 <main>
-<h1>Linimasa jadi video 1 menit</h1>
-<input type="file" id="file" accept=".json,application/json">
+<header>
+<svg viewBox="0 0 400 56" fill="none" aria-hidden="true"><path d="M8 44C70 44 80 10 150 16s70 36 130 28 60-32 110-32" stroke="#ff7a45" stroke-width="4" stroke-linecap="round" stroke-dasharray="1 10"/><circle cx="8" cy="44" r="7" fill="#4fe0d0"/><circle cx="390" cy="12" r="8" fill="#ff7a45"/></svg>
+<h1>Ke mana saja kamu setahun ini?</h1>
+<p>Ubah Linimasa Google Maps jadi video perjalanan.</p>
+</header>
+<div class="drop"><b>Pilih file Linimasa (.json)</b><input type="file" id="file" accept=".json,application/json"></div>
+<p id="status" aria-live="polite">Data diproses di perangkatmu, tidak diunggah.</p>
+<progress id="bar" max="100" value="0" hidden></progress>
+<div id="app">
+<canvas id="cv" width="720" height="1280"></canvas>
+<div class="seek"><button id="play" disabled>▶ Putar pratinjau</button><input type="range" id="seek" min="0" max="1799" value="1799" aria-label="Geser pratinjau" disabled></div>
+<div class="card">
+<label>Judul <input id="title" maxlength="32" placeholder="Setahun di perjalanan"></label>
 <label>Tahun <select id="year" disabled></select></label>
+<label>Peta <select id="style"><option value="terang">Terang</option><option value="satelit">Satelit</option></select></label>
+<label>Durasi <select id="dur"><option value="60">60 detik</option><option value="30">30 detik</option></select></label>
 <label><input type="checkbox" id="privacy" checked> Sembunyikan radius 1 km dari rumah/kantor</label>
-<label>Pratinjau <input type="range" id="seek" min="0" max="1799" value="1799" disabled></label>
-<button id="play" disabled>▶ Putar pratinjau</button>
+</div>
 <button id="render" disabled>Buat video</button>
 <button id="cancel" hidden>Batalkan</button>
+<video id="result" controls playsinline hidden></video>
 <a class="dl" id="download" hidden>Unduh MP4</a>
-<video id="result" controls playsinline hidden style="width:100%;border-radius:10px"></video>
-<p id="status">Pilih file Linimasa (.json) dari HP.</p>
+</div>
 </main>
-<canvas id="cv" width="720" height="1280"></canvas>
 <script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.js"></script>
 <script>
 const $=id=>document.getElementById(id);
 const cv=$('cv'),ctx=cv.getContext('2d');
-const W=720,H=1280,FPS=30,N=1800,ROUTE=Math.round(N*.88),HIDE_KM=1;
+const W=720,H=1280,FPS=30,HIDE_KM=1;
 const COLORS=['#00e5ff','#ff2a85','#76ff03','#ff9100','#d500f9','#ffea00','#2979ff','#ff3d00'];
 const MONTHS=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
 const tiles=new Map();
-let raw=[],places=[],S=null,busy=false,cancelled=false;
+let N=1800,ROUTE=1530,acts=[],raw=[],places=[],S=null,busy=false,cancelled=false;
 
-const say=t=>$('status').textContent=t;
+const say=t=>{
+  $('status').textContent=t;
+  const pct=t.match(/(\d+)%/);
+  $('bar').hidden=!pct;if(pct)$('bar').value=+pct[1];
+};
 const nf=n=>Math.round(n).toLocaleString('id-ID');
 function latLng(v){
   if(typeof v!=='string')return null;
@@ -67,7 +102,10 @@ function world(lat,lng){
 
 function parse(data){
   const pts=[];places=[];
+  acts=[];
   for(const seg of data.semanticSegments||[]){
+    const m=+(seg.activity&&seg.activity.distanceMeters);
+    if(m>0&&seg.startTime)acts.push({day:localDay(seg.startTime),km:m/1000});
     for(const p of seg.timelinePath||[]){
       const c=latLng(p.point),time=p.time||seg.startTime;
       if(c&&time)pts.push({...c,t:Date.parse(time),day:localDay(time)});
@@ -98,6 +136,8 @@ function build(){
   const year=$('year').value;
   const list=raw.filter(p=>year==='all'||p.day.startsWith(year));
   const hide=p=>$('privacy').checked&&places.some(q=>km(q,p)<HIDE_KM);
+  N=+$('dur').value*FPS;ROUTE=N-270;   // 9 detik terakhir untuk ringkasan
+  $('seek').max=N-1;$('seek').value=N-1;
   const P=[];
   let color=0,lastDay='';
   for(const p of list){
@@ -142,11 +182,18 @@ function build(){
     t=t*t*(3-2*t);   // di akhir, mundur pelan sampai seluruh rute terlihat
     return{x:c.x+(overview.x-c.x)*t,y:c.y+(overview.y-c.y)*t,z:c.z+(overview.z-c.z)*t};
   });
-  S={P,cam:smooth,head,total,days:new Set(list.map(p=>p.day)).size,first:P[0].day,last:P[P.length-1].day,year};
+  const official=acts.filter(a=>year==='all'||a.day.startsWith(year));
+  const sum=official.reduce((t,a)=>t+a.km,0),shown=sum>0?sum:total;
+  const months=Array(12).fill(0);
+  if(sum>0)for(const a of official)months[+a.day.slice(5,7)-1]+=a.km;
+  else for(const p of P)months[+p.day.slice(5,7)-1]+=p.d;
+  const far=P.reduce((m,p)=>p.hidden?m:Math.max(m,km(P[0],p)),0);
+  S={P,cam,head,months,far,shown,scale:shown/(total||1),days:new Set(list.map(p=>p.day)).size,first:P[0].day,last:P[P.length-1].day,year};
   $('render').disabled=$('play').disabled=$('seek').disabled=false;
+  document.body.classList.add('ready');
   $('download').hidden=$('result').hidden=true;
   const note=$('privacy').checked&&!places.length?' Lokasi rumah/kantor tidak ditandai di data ini, jadi tidak ada yang disembunyikan.':'';
-  say(`Siap. ${nf(total)} km, ${S.days} hari.${note}`);
+  say(`Siap. ${nf(shown)} km, ${S.days} hari.${note}`);
   preview();
 }
 
@@ -156,7 +203,7 @@ function tileList(c){
   for(let tx=Math.floor((cx-W/2/k)/256);tx<=Math.floor((cx+W/2/k)/256);tx++)
     for(let ty=Math.floor((cy-H/2/k)/256);ty<=Math.floor((cy+H/2/k)/256);ty++){
       if(ty<0||ty>=m)continue;
-      out.push({key:`${z}/${ty}/${((tx%m)+m)%m}`,dx:(tx*256-cx)*k+W/2,dy:(ty*256-cy)*k+H/2,size:256*k});
+      out.push({key:`${$('style').value}/${z}/${ty}/${((tx%m)+m)%m}`,dx:(tx*256-cx)*k+W/2,dy:(ty*256-cy)*k+H/2,size:256*k});
     }
   return out;
 }
@@ -168,7 +215,8 @@ async function loadTiles(keys,progress){
       const key=todo[next++];
       for(let n=0;n<3;n++){
         try{
-          const r=await fetch('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+key,{signal:AbortSignal.timeout(15000)});
+          const cut=key.indexOf('/'),layer=key.slice(0,cut)==='terang'?'Canvas/World_Light_Gray_Base':'World_Imagery';
+          const r=await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/${layer}/MapServer/tile/${key.slice(cut+1)}`,{signal:AbortSignal.timeout(15000)});
           if(!r.ok)throw new Error(r.status);
           tiles.set(key,await createImageBitmap(await r.blob()));break;
         }catch(e){if(n===2)failed++;}
@@ -196,7 +244,7 @@ function draw(f){
   const X=x=>(x-c.x)*k+W/2,Y=y=>(y-c.y)*k+H/2;
   ctx.fillStyle='#05070a';ctx.fillRect(0,0,W,H);
   for(const t of tileList(c)){const img=tiles.get(t.key);if(img)ctx.drawImage(img,t.dx,t.dy,t.size+.6,t.size+.6);}
-  ctx.fillStyle='rgba(0,0,0,.38)';ctx.fillRect(0,0,W,H);
+  if($('style').value==='satelit'){ctx.fillStyle='rgba(0,0,0,.38)';ctx.fillRect(0,0,W,H);}
 
   const paths=COLORS.map(()=>new Path2D());
   let px=X(P[0].x),py=Y(P[0].y),pen=-1;
@@ -228,15 +276,41 @@ function draw(f){
     }
   }
   shade(0,240,true);
-  text(`${nf(h.km)} km`,112,76,'#fff',800);
+  text(`${nf(h.km*S.scale)} km`,112,76,'#fff',800);
+  const title=$('title').value.trim()||'Setahun di perjalanan';
   if(outro){
     const range=monthYear(S.first)===monthYear(S.last)?monthYear(S.first):`${monthYear(S.first)} – ${monthYear(S.last)}`;
     text(range,160,30,'#e6edf3');
-    text(S.year==='all'?'Perjalanan saya':`Perjalanan saya ${S.year}`,200,26,'#a9c0ca',500);
-    shade(H-220,220,false);
-    text(`${S.days} hari tercatat`,H-92,34,'#fff');
-  }else text(monthYear(h.edge.day),160,30,'#e6edf3');
-  text('Citra: Esri, Maxar, Earthstar Geographics',H-22,18,'rgba(255,255,255,.7)',400);
+    text(title,200,26,'#d5e2e8',500);
+    ctx.globalAlpha=Math.max(0,Math.min(1,(f-ROUTE-90)/30));
+    ctx.fillStyle='rgba(8,20,28,.92)';ctx.fillRect(40,H-500,W-80,440);
+    const stat=(value,label,x)=>{
+      ctx.textAlign='center';ctx.fillStyle='#ffc53d';ctx.font='800 44px "Segoe UI",sans-serif';ctx.fillText(value,x,H-420);
+      ctx.fillStyle='#a9c0ca';ctx.font='500 21px "Segoe UI",sans-serif';ctx.fillText(label,x,H-385);
+    };
+    stat(nf(S.days),'hari tercatat',160);
+    stat(`${nf(S.far)} km`,'terjauh dari awal',360);
+    stat(`${(S.shown/40075).toFixed(2).replace('.',',')}×`,'keliling Bumi',560);
+    text('Jarak per bulan',H-325,22,'#eef6f8');
+    const top=Math.max(...S.months,1),grow=Math.max(0,Math.min(1,(f-ROUTE-100)/60));
+    S.months.forEach((v,n)=>{
+      const x=75+n*48,bar=v/top*150*grow;
+      ctx.fillStyle=v===top?'#ff2a85':'#00e5ff';ctx.fillRect(x,H-140-bar,34,bar);
+      ctx.fillStyle='#a9c0ca';ctx.font='500 17px "Segoe UI",sans-serif';ctx.textAlign='center';ctx.fillText(MONTHS[n],x+17,H-112);
+    });
+    ctx.globalAlpha=1;
+  }else{
+    text(monthYear(h.edge.day),160,30,'#e6edf3');
+    if(f<90){
+      ctx.globalAlpha=Math.min(1,(90-f)/20);
+      ctx.fillStyle='rgba(8,20,28,.85)';ctx.fillRect(0,H/2-130,W,230);
+      text(S.year==='all'?'Perjalanan saya':S.year,H/2-20,96,'#ffc53d',800);
+      text(title,H/2+50,36,'#fff');
+      ctx.globalAlpha=1;
+    }
+  }
+  ctx.fillStyle='rgba(0,0,0,.55)';ctx.fillRect(0,H-44,W,44);
+  text($('style').value==='terang'?'Peta: Esri, HERE, Garmin, OpenStreetMap':'Citra: Esri, Maxar, Earthstar Geographics',H-16,18,'rgba(255,255,255,.7)',400);
 }
 
 async function prepare(f){
@@ -288,7 +362,7 @@ async function preview(){
 const pause=()=>new Promise(r=>{const m=new MessageChannel();m.port1.onmessage=()=>r();m.port2.postMessage(0);});
 function lock(on){
   busy=on;
-  for(const id of ['file','year','privacy','seek','play','render'])$(id).disabled=on;
+  for(const id of ['file','title','style','dur','year','privacy','seek','play','render'])$(id).disabled=on;
   $('cancel').hidden=!on;
 }
 
@@ -349,7 +423,8 @@ $('file').onchange=async e=>{
     build();
   }catch(err){S=null;$('render').disabled=true;say('Gagal membaca file: '+err.message);}
 };
-$('year').onchange=$('privacy').onchange=()=>{if(raw.length)build();};
+$('title').oninput=preview;
+$('year').onchange=$('privacy').onchange=$('dur').onchange=$('style').onchange=()=>{if(raw.length)build();};
 $('seek').oninput=()=>{stop();preview();};
 $('play').onclick=play;
 $('render').onclick=render;
