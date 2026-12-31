@@ -54,8 +54,9 @@ video{width:100%;border-radius:20px}
 <div class="card">
 <label>Judul <input id="title" maxlength="32" placeholder="Setahun di perjalanan"></label>
 <label>Tahun <select id="year" disabled></select></label>
-<label>Peta <select id="style"><option value="terang">Terang</option><option value="satelit">Satelit</option></select></label>
+<label>Peta <select id="style"><option value="satelit">Satelit</option><option value="terang">Terang</option></select></label>
 <label>Durasi <select id="dur"><option value="60">60 detik</option><option value="30">30 detik</option></select></label>
+<label><input type="checkbox" id="labels" checked> Tampilkan nama daerah</label>
 <label><input type="checkbox" id="privacy" checked> Sembunyikan radius 1 km dari rumah/kantor</label>
 </div>
 <button id="render" disabled>Buat video</button>
@@ -197,16 +198,34 @@ function build(){
   preview();
 }
 
-function tileList(c){
-  const z=Math.max(1,Math.min(15,Math.round(c.z))),k=2**(c.z-z),m=2**z;
+function tileList(c,label){
+  const z=Math.max(1,Math.min(15,Math.round(c.z)-(label?1:0))),k=2**(c.z-z),m=2**z;
   const cx=c.x*m,cy=c.y*m,out=[];
   for(let tx=Math.floor((cx-W/2/k)/256);tx<=Math.floor((cx+W/2/k)/256);tx++)
     for(let ty=Math.floor((cy-H/2/k)/256);ty<=Math.floor((cy+H/2/k)/256);ty++){
       if(ty<0||ty>=m)continue;
-      out.push({key:`${$('style').value}/${z}/${ty}/${((tx%m)+m)%m}`,dx:(tx*256-cx)*k+W/2,dy:(ty*256-cy)*k+H/2,size:256*k});
+      out.push({key:`${$('style').value}${label?'-nama':''}/${z}/${ty}/${((tx%m)+m)%m}`,dx:(tx*256-cx)*k+W/2,dy:(ty*256-cy)*k+H/2,size:256*k});
     }
   return out;
 }
+const allTiles=c=>$('labels').checked?[...tileList(c),...tileList(c,true)]:tileList(c);
+
+// nama daerah di bawah titik bergerak, dicari per kotak sekitar 3 km
+const names=new Map(),cell=p=>`${p.lng.toFixed(2)},${p.lat.toFixed(2)}`;
+async function lookup(heads){
+  if(!$('labels').checked)return;
+  const todo=[...new Set(heads.filter(h=>!h.edge.hidden).map(h=>cell(h.edge)))].filter(k=>!names.has(k));
+  for(let n=0;n<todo.length&&!cancelled;n+=4){
+    await Promise.all(todo.slice(n,n+4).map(async k=>{
+      try{
+        const r=await fetch(`https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode?f=json&langCode=id&location=${k}`,{signal:AbortSignal.timeout(8000)});
+        const a=(await r.json()).address||{};
+        names.set(k,a.City||a.Subregion||a.Region||'');
+      }catch(e){}   // gagal: nama dikosongkan, video tetap jadi
+    }));
+  }
+}
+
 async function loadTiles(keys,progress){
   const todo=[...new Set(keys)].filter(k=>!tiles.has(k));
   let next=0,done=0,failed=0;
@@ -215,7 +234,7 @@ async function loadTiles(keys,progress){
       const key=todo[next++];
       for(let n=0;n<3;n++){
         try{
-          const cut=key.indexOf('/'),layer=key.slice(0,cut)==='terang'?'Canvas/World_Light_Gray_Base':'World_Imagery';
+          const cut=key.indexOf('/'),layer={terang:'Canvas/World_Light_Gray_Base',satelit:'World_Imagery','terang-nama':'Canvas/World_Light_Gray_Reference','satelit-nama':'Reference/World_Boundaries_and_Places'}[key.slice(0,cut)];
           const r=await fetch(`https://server.arcgisonline.com/ArcGIS/rest/services/${layer}/MapServer/tile/${key.slice(cut+1)}`,{signal:AbortSignal.timeout(15000)});
           if(!r.ok)throw new Error(r.status);
           tiles.set(key,await createImageBitmap(await r.blob()));break;
@@ -262,6 +281,7 @@ function draw(f){
     paths.forEach((p,n)=>{ctx.strokeStyle=COLORS[n];ctx.stroke(p);});
   }
   ctx.globalAlpha=1;
+  if($('labels').checked)for(const t of tileList(c,true)){const img=tiles.get(t.key);if(img)ctx.drawImage(img,t.dx,t.dy,t.size,t.size);}
 
   if(!outro&&!h.edge.hidden&&!P[h.i].hidden){
     const x=X(h.x),y=Y(h.y);
@@ -300,7 +320,8 @@ function draw(f){
     });
     ctx.globalAlpha=1;
   }else{
-    text(monthYear(h.edge.day),160,30,'#e6edf3');
+    const place=$('labels').checked&&!h.edge.hidden&&names.get(cell(h.edge));
+    text(place?`${place} · ${monthYear(h.edge.day)}`:monthYear(h.edge.day),160,30,'#e6edf3');
     if(f<90){
       ctx.globalAlpha=Math.min(1,(90-f)/20);
       ctx.fillStyle='rgba(8,20,28,.85)';ctx.fillRect(0,H/2-130,W,230);
@@ -315,7 +336,8 @@ function draw(f){
 
 async function prepare(f){
   const keys=[];
-  for(let j=f;j<Math.min(N,f+60);j++)for(const t of tileList(S.cam[j]))keys.push(t.key);
+  for(let j=f;j<Math.min(N,f+60);j++)for(const t of allTiles(S.cam[j]))keys.push(t.key);
+  await lookup(S.head.slice(f,f+60).filter((h,j)=>j%5===0));
   const failed=await loadTiles(keys);
   const keep=new Set(keys);
   for(const [key,img] of tiles){
@@ -354,7 +376,7 @@ async function preview(){
   const n=++seq,f=+$('seek').value;
   draw(f);
   cancelled=false;
-  await loadTiles(tileList(S.cam[f]).map(t=>t.key));
+  await Promise.all([loadTiles(allTiles(S.cam[f]).map(t=>t.key)),lookup([S.head[f]])]);
   if(n===seq&&!busy)draw(f);
 }
 
@@ -362,7 +384,7 @@ async function preview(){
 const pause=()=>new Promise(r=>{const m=new MessageChannel();m.port1.onmessage=()=>r();m.port2.postMessage(0);});
 function lock(on){
   busy=on;
-  for(const id of ['file','title','style','dur','year','privacy','seek','play','render'])$(id).disabled=on;
+  for(const id of ['file','labels','title','style','dur','year','privacy','seek','play','render'])$(id).disabled=on;
   $('cancel').hidden=!on;
 }
 
@@ -424,6 +446,7 @@ $('file').onchange=async e=>{
   }catch(err){S=null;$('render').disabled=true;say('Gagal membaca file: '+err.message);}
 };
 $('title').oninput=preview;
+$('labels').onchange=preview;
 $('year').onchange=$('privacy').onchange=$('dur').onchange=$('style').onchange=()=>{if(raw.length)build();};
 $('seek').oninput=()=>{stop();preview();};
 $('play').onclick=play;
