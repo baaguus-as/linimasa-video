@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Linimasa jadi video 1 menit</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;background:#0d1b24;color:#eef6f8;font:15px "Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;gap:14px}
+main{width:100%;max-width:400px;display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:22px}
+label{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+select,input[type=range]{flex:1}
+select{padding:6px}
+button,a.dl{border:0;border-radius:6px;padding:11px 16px;font:700 15px "Segoe UI",sans-serif;background:#ffc53d;color:#14222b;cursor:pointer;text-decoration:none;text-align:center}
+button:disabled{opacity:.4;cursor:default}
+#status{min-height:40px;color:#a9c0ca;margin:0}
+canvas{width:100%;max-width:360px;aspect-ratio:9/16;background:#05070a;border-radius:10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Linimasa jadi video 1 menit</h1>
+<input type="file" id="file" accept=".json,application/json">
+<label>Tahun <select id="year" disabled></select></label>
+<label><input type="checkbox" id="privacy" checked> Sembunyikan radius 1 km dari rumah/kantor</label>
+<label>Pratinjau <input type="range" id="seek" min="0" max="1799" value="1799" disabled></label>
+<button id="render" disabled>Buat video</button>
+<button id="cancel" hidden>Batalkan</button>
+<a class="dl" id="download" hidden>Unduh MP4</a>
+<p id="status">Pilih file Linimasa (.json) dari HP.</p>
+</main>
+<canvas id="cv" width="720" height="1280"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5.1.3/build/mp4-muxer.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d');
+const W=720,H=1280,FPS=30,N=1800,ROUTE=Math.round(N*.88),HIDE_KM=1;
+const COLORS=['#00e5ff','#ff2a85','#76ff03','#ff9100','#d500f9','#ffea00','#2979ff','#ff3d00'];
+const MONTHS=['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+const tiles=new Map();
+let raw=[],places=[],S=null,busy=false,cancelled=false;
+
+const say=t=>$('status').textContent=t;
+const nf=n=>Math.round(n).toLocaleString('id-ID');
+function latLng(v){
+  if(typeof v!=='string')return null;
+  const [a,b]=v.replace(/°|geo:/g,'').split(',').map(parseFloat);
+  return Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a)<=85&&Math.abs(b)<=180?{lat:a,lng:b}:null;
+}
+function km(a,b){
+  const r=Math.PI/180,s=Math.sin((b.lat-a.lat)*r/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin((b.lng-a.lng)*r/2)**2;
+  return 12742*Math.asin(Math.min(1,Math.sqrt(s)));
+}
+// tanggal lokal: pakai offset yang tertulis di data; format "Z" diubah ke jam komputer
+function localDay(s){
+  if(!/Z$/.test(s))return s.slice(0,10);
+  const d=new Date(s),p=n=>String(n).padStart(2,'0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+}
+function world(lat,lng){
+  const s=Math.sin(lat*Math.PI/180);
+  return{x:(lng+180)/360*256,y:(.5-Math.log((1+s)/(1-s))/(4*Math.PI))*256};
+}
+
+function parse(data){
+  const pts=[];places=[];
+  for(const seg of data.semanticSegments||[]){
+    for(const p of seg.timelinePath||[]){
+      const c=latLng(p.point),time=p.time||seg.startTime;
+      if(c&&time)pts.push({...c,t:Date.parse(time),day:localDay(time)});
+    }
+    const top=seg.visit&&seg.visit.topCandidate;
+    if(top&&/HOME|WORK/i.test(top.semanticType||'')){
+      const c=latLng(top.placeLocation&&(top.placeLocation.latLng||top.placeLocation));
+      if(c&&!places.some(q=>km(q,c)<.3))places.push(c);
+    }
+  }
+  pts.sort((a,b)=>a.t-b.t);
+  // buang lompatan GPS: kecepatan mustahil, atau melesat lalu langsung kembali
+  const out=[];
+  for(let i=0;i<pts.length;i++){
+    const p=pts[i],a=out[out.length-1],n=pts[i+1];
+    if(a){
+      const d=km(a,p),h=Math.max((p.t-a.t)/36e5,1/60);
+      if(d/h>1100)continue;
+      if(n&&d>1&&d/h>150&&km(a,n)<d*.3)continue;
+    }
+    out.push(p);
+  }
+  return out;
+}
+
+function build(){
+  const year=$('year').value;
+  const list=raw.filter(p=>year==='all'||p.day.startsWith(year));
+  const hide=p=>$('privacy').checked&&places.some(q=>km(q,p)<HIDE_KM);
+  const P=[];
+  let color=0,lastDay='';
+  for(const p of list){
+    const a=P[P.length-1];
+    let d=0;
+    if(a){d=km(a,p);if(d<.15)continue;}   // getaran GPS saat diam
+    if(p.day!==lastDay){if(lastDay)color=(color+1)%COLORS.length;lastDay=p.day;}
+    let lng=p.lng;
+    if(a){while(lng-a.lng>180)lng-=360;while(lng-a.lng<-180)lng+=360;}
+    P.push({...p,lng,...world(p.lat,lng),d,color,hidden:hide(p)});
+  }
+  if(P.length<2){S=null;$('render').disabled=$('seek').disabled=true;say('Tidak ada rute pada pilihan ini.');return;}
+  let w=0,total=0;
+  for(const p of P){w+=p.d?Math.sqrt(p.d)+.15:0;total+=p.d;p.w=w;p.cum=total;}
+
+  // kamera semua frame dihitung di awal, lalu dihaluskan
+  const cam=[],head=[];
+  let i=0,x0=P[0].x,x1=x0,y0=P[0].y,y1=y0;
+  const grow=p=>{x0=Math.min(x0,p.x);x1=Math.max(x1,p.x);y0=Math.min(y0,p.y);y1=Math.max(y1,p.y);};
+  for(let f=0;f<N;f++){
+    const target=Math.min(1,f/ROUTE)*w;
+    while(i<P.length-1&&P[i+1].w<=target)grow(P[++i]);
+    const a=P[i],b=P[i+1];
+    const t=b?(target-a.w)/(b.w-a.w):0;
+    const h=b?{x:a.x+(b.x-a.x)*t,y:a.y+(b.y-a.y)*t,km:a.cum+b.d*t,i,edge:b}:{x:a.x,y:a.y,km:total,i,edge:a};
+    head.push(h);
+    const bx0=Math.min(x0,h.x),bx1=Math.max(x1,h.x),by0=Math.min(y0,h.y),by1=Math.max(y1,h.y);
+    const z=Math.log2(Math.min(W*.76/Math.max(bx1-bx0,1e-6),H*.6/Math.max(by1-by0,1e-6)));
+    cam.push({x:(bx0+bx1)/2,y:(by0+by1)/2,z:Math.max(1.5,Math.min(13,z))});
+  }
+  const R=30,smooth=cam.map((_,f)=>{
+    const s={x:0,y:0,z:0};
+    for(let k=-R;k<=R;k++){const c=cam[Math.max(0,Math.min(N-1,f+k))];s.x+=c.x;s.y+=c.y;s.z+=c.z;}
+    s.x/=2*R+1;s.y/=2*R+1;s.z/=2*R+1;return s;
+  });
+  S={P,cam:smooth,head,total,days:new Set(list.map(p=>p.day)).size,first:P[0].day,last:P[P.length-1].day,year};
+  $('render').disabled=$('seek').disabled=false;
+  $('download').hidden=true;
+  const note=$('privacy').checked&&!places.length?' Lokasi rumah/kantor tidak ditandai di data ini, jadi tidak ada yang disembunyikan.':'';
+  say(`Siap. ${nf(total)} km, ${S.days} hari.${note}`);
+  preview();
+}
+
+function tileList(c){
+  const z=Math.max(1,Math.min(15,Math.round(c.z))),k=2**(c.z-z),m=2**z;
+  const cx=c.x*m,cy=c.y*m,out=[];
+  for(let tx=Math.floor((cx-W/2/k)/256);tx<=Math.floor((cx+W/2/k)/256);tx++)
+    for(let ty=Math.floor((cy-H/2/k)/256);ty<=Math.floor((cy+H/2/k)/256);ty++){
+      if(ty<0||ty>=m)continue;
+      out.push({key:`${z}/${ty}/${((tx%m)+m)%m}`,dx:(tx*256-cx)*k+W/2,dy:(ty*256-cy)*k+H/2,size:256*k});
+    }
+  return out;
+}
+async function loadTiles(keys,progress){
+  const todo=[...new Set(keys)].filter(k=>!tiles.has(k));
+  let next=0,done=0,failed=0;
+  const worker=async()=>{
+    while(next<todo.length&&!cancelled){
+      const key=todo[next++];
+      for(let n=0;n<3;n++){
+        try{
+          const r=await fetch('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/'+key,{signal:AbortSignal.timeout(15000)});
+          if(!r.ok)throw new Error(r.status);
+          tiles.set(key,await createImageBitmap(await r.blob()));break;
+        }catch(e){if(n===2)failed++;}
+      }
+      progress&&progress(++done,todo.length);
+    }
+  };
+  await Promise.all(Array.from({length:8},worker));
+  return failed;
+}
+
+function text(t,y,size,color,weight=600){
+  ctx.font=`${weight} ${size}px "Segoe UI",system-ui,sans-serif`;
+  ctx.fillStyle=color;ctx.textAlign='center';ctx.fillText(t,W/2,y);
+}
+const monthYear=d=>`${MONTHS[+d.slice(5,7)-1]} ${d.slice(0,4)}`;
+function shade(y,h,top){
+  const g=ctx.createLinearGradient(0,y,0,y+h);
+  g.addColorStop(top?0:1,'rgba(0,0,0,.88)');g.addColorStop(top?1:0,'rgba(0,0,0,0)');
+  ctx.fillStyle=g;ctx.fillRect(0,y,W,h);
+}
+
+function draw(f){
+  const c=S.cam[f],h=S.head[f],P=S.P,k=2**c.z,outro=f>=ROUTE;
+  const X=x=>(x-c.x)*k+W/2,Y=y=>(y-c.y)*k+H/2;
+  ctx.fillStyle='#05070a';ctx.fillRect(0,0,W,H);
+  for(const t of tileList(c)){const img=tiles.get(t.key);if(img)ctx.drawImage(img,t.dx,t.dy,t.size+.6,t.size+.6);}
+  ctx.fillStyle='rgba(0,0,0,.38)';ctx.fillRect(0,0,W,H);
+
+  const paths=COLORS.map(()=>new Path2D());
+  let px=X(P[0].x),py=Y(P[0].y),pen=-1;
+  const edge=(x,y,a,b,force)=>{
+    if(a.hidden||b.hidden){px=x;py=y;pen=-1;return;}
+    if(!force&&pen===b.color&&Math.abs(x-px)+Math.abs(y-py)<2)return;
+    if(pen!==b.color)paths[b.color].moveTo(px,py);
+    paths[b.color].lineTo(x,y);px=x;py=y;pen=b.color;
+  };
+  for(let i=1;i<=h.i;i++)edge(X(P[i].x),Y(P[i].y),P[i-1],P[i]);
+  if(h.i<P.length-1)edge(X(h.x),Y(h.y),P[h.i],h.edge,true);
+  ctx.lineCap=ctx.lineJoin='round';
+  for(const [width,alpha] of [[13,.25],[4,1]]){
+    ctx.lineWidth=width;ctx.globalAlpha=alpha;
+    paths.forEach((p,n)=>{ctx.strokeStyle=COLORS[n];ctx.stroke(p);});
+  }
+  ctx.globalAlpha=1;
+
+  if(!outro&&!h.edge.hidden&&!P[h.i].hidden){
+    const x=X(h.x),y=Y(h.y);
+    ctx.beginPath();ctx.arc(x,y,10,0,7);ctx.fillStyle='#fff';ctx.fill();
+    ctx.lineWidth=4;ctx.strokeStyle=COLORS[h.edge.color];ctx.stroke();
+    if(h.edge.d>=20){
+      const s=`+${nf(h.edge.d)} km`;
+      ctx.font='700 22px "Segoe UI",sans-serif';
+      const tw=ctx.measureText(s).width,bx=Math.max(20,Math.min(W-tw-40,x+18)),by=Math.max(235,Math.min(H-190,y-20));
+      ctx.fillStyle='rgba(0,0,0,.75)';ctx.fillRect(bx,by-26,tw+20,36);
+      ctx.fillStyle='#fff';ctx.textAlign='left';ctx.fillText(s,bx+10,by);
+    }
+  }
+  shade(0,240,true);
+  text(`${nf(h.km)} km`,112,76,'#fff',800);
+  if(outro){
+    const range=monthYear(S.first)===monthYear(S.last)?monthYear(S.first):`${monthYear(S.first)} – ${monthYear(S.last)}`;
+    text(range,160,30,'#e6edf3');
+    text(S.year==='all'?'Perjalanan saya':`Perjalanan saya ${S.year}`,200,26,'#a9c0ca',500);
+    shade(H-220,220,false);
+    text(`${S.days} hari tercatat`,H-92,34,'#fff');
+  }else text(monthYear(h.edge.day),160,30,'#e6edf3');
+  text('Citra: Esri, Maxar, Earthstar Geographics',H-22,18,'rgba(255,255,255,.7)',400);
+}
+
+let seq=0;
+async function preview(){
+  if(!S||busy)return;
+  const n=++seq,f=+$('seek').value;
+  draw(f);
+  cancelled=false;
+  await loadTiles(tileList(S.cam[f]).map(t=>t.key));
+  if(n===seq&&!busy)draw(f);
+}
+
+// jeda lewat MessageChannel: tidak diperlambat saat tab di belakang
+const pause=()=>new Promise(r=>{const m=new MessageChannel();m.port1.onmessage=()=>r();m.port2.postMessage(0);});
+function lock(on){
+  busy=on;
+  for(const id of ['file','year','privacy','seek','render'])$(id).disabled=on;
+  $('cancel').hidden=!on;
+}
+
+async function render(){
+  if(!window.VideoEncoder)return say('Browser ini belum bisa membuat MP4. Buka file di Chrome atau Edge terbaru.');
+  if(!window.Mp4Muxer)return say('Pustaka MP4 gagal dimuat. Cek internet lalu muat ulang halaman.');
+  lock(true);cancelled=false;seq++;$('download').hidden=true;
+  let encoder;
+  try{
+    let config;
+    for(const codec of ['avc1.64001f','avc1.4d001f','avc1.42001f','avc1.640028']){
+      const c={codec,width:W,height:H,bitrate:8e6,framerate:FPS};
+      if((await VideoEncoder.isConfigSupported(c)).supported){config=c;break;}
+    }
+    if(!config)throw new Error('Encoder H.264 tidak tersedia. Pakai Chrome atau Edge di Windows.');
+    const keys=[];
+    for(const c of S.cam)for(const t of tileList(c))keys.push(t.key);
+    const failed=await loadTiles(keys,(d,t)=>say(`Mengunduh peta ${d}/${t}`));
+    if(cancelled)return say('Dibatalkan.');
+    if(failed)throw new Error(`${failed} potongan peta gagal diunduh. Cek internet lalu klik Buat video lagi.`);
+    const muxer=new Mp4Muxer.Muxer({target:new Mp4Muxer.ArrayBufferTarget(),video:{codec:'avc',width:W,height:H,frameRate:FPS},fastStart:'in-memory'});
+    let error=null;
+    encoder=new VideoEncoder({output:(chunk,meta)=>muxer.addVideoChunk(chunk,meta),error:e=>error=e});
+    encoder.configure(config);
+    for(let f=0;f<N;f++){
+      if(cancelled)return say('Dibatalkan.');
+      if(error)throw error;
+      draw(f);
+      const frame=new VideoFrame(cv,{timestamp:Math.round(f*1e6/FPS),duration:Math.round(1e6/FPS)});
+      encoder.encode(frame,{keyFrame:f%60===0});frame.close();
+      while(encoder.encodeQueueSize>4&&!error)await pause();
+      if(f%15===0){say(`Membuat video ${Math.round(f/N*100)}%`);await pause();}
+    }
+    await encoder.flush();
+    if(error)throw error;
+    muxer.finalize();
+    const a=$('download');
+    if(a.href)URL.revokeObjectURL(a.href);
+    a.href=URL.createObjectURL(new Blob([muxer.target.buffer],{type:'video/mp4'}));
+    a.download=`linimasa-${S.year==='all'?'semua':S.year}.mp4`;
+    a.hidden=false;
+    say('Selesai. Klik Unduh MP4.');
+  }catch(e){say('Gagal: '+e.message);}
+  finally{if(encoder&&encoder.state!=='closed')encoder.close();lock(false);}
+}
+
+$('file').onchange=async e=>{
+  const file=e.target.files[0];
+  if(!file)return;
+  say('Membaca file...');
+  try{
+    raw=parse(JSON.parse(await file.text()));
+    if(raw.length<2)throw new Error('tidak ada data rute (semanticSegments/timelinePath).');
+    const years=[...new Set(raw.map(p=>p.day.slice(0,4)))].sort().reverse();
+    $('year').innerHTML=years.map(y=>`<option value="${+y}">${+y}</option>`).join('')+'<option value="all">Semua tahun</option>';
+    $('year').disabled=false;
+    build();
+  }catch(err){S=null;$('render').disabled=true;say('Gagal membaca file: '+err.message);}
+};
+$('year').onchange=$('privacy').onchange=()=>{if(raw.length)build();};
+$('seek').oninput=preview;
+$('render').onclick=render;
+$('cancel').onclick=()=>cancelled=true;
+</script>
+</body>
+</html>
